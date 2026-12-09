@@ -1937,6 +1937,7 @@ protected:
     }
 
     void free_compute_ctx() {
+        cache_tensor_map.clear();
         debug_tensors.clear();
         if (compute_ctx != nullptr) {
             ggml_free(compute_ctx);
@@ -3190,6 +3191,14 @@ public:
                                          bool free_compute_buffer = true,
                                          bool free_compute_params = true,
                                          bool no_return           = false) {
+        struct PendingCacheGuard {
+            std::map<std::string, ggml_tensor*>& tensors;
+
+            ~PendingCacheGuard() { tensors.clear(); }
+        };
+        // Pending entries belong to this computation, including on early exit.
+        PendingCacheGuard pending_cache_guard{cache_tensor_map};
+
         struct RunnerDoneGuard {
             RunnerDoneGuard(GGMLRunner* runner, bool enabled)
                 : runner(runner),
