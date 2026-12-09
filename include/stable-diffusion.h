@@ -515,6 +515,8 @@ SD_API bool sd_set_kv_prefix_slot(sd_ctx_t* sd_ctx, int slot, const sd_kv_prefix
 // Append a preprocessed RGB image to an imported prefix through the model's VAE expert.
 // The returned prefix is borrowed until the next context operation. Copy it before
 // decoding or importing another prefix. Unsupported models return false.
+// If appending fails after processing the prefix starts, re-import the affected
+// slot before generating or appending again.
 SD_API bool sd_encode_image_prefix(sd_ctx_t* sd_ctx, int slot, const sd_image_t* image,
                                    int64_t seed, sd_kv_prefix_t* output);
 

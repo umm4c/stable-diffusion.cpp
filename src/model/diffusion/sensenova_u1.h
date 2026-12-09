@@ -794,6 +794,18 @@ namespace SenseNovaU1 {
             if (prefix_length <= 0 || prefix_length > max_prefix_tokens) {
                 return false;
             }
+            auto next_prefixes = imported_prefixes;
+            auto next_lengths  = imported_prefix_lengths;
+            for (auto it = next_prefixes.begin(); it != next_prefixes.end();) {
+                if (it->second == prefix) {
+                    next_lengths.erase(it->first);
+                    it = next_prefixes.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            next_prefixes[hash] = prefix;
+            next_lengths[hash]  = prefix_length;
             auto get_graph = [&]() {
                 auto graph = new_graph_custom(SENSENOVA_U1_GRAPH_SIZE);
                 for (size_t i = 0; i < layers; ++i) {
@@ -812,16 +824,8 @@ namespace SenseNovaU1 {
             if (!GGMLRunner::compute<float>(get_graph, n_threads, false, true, true, true).has_value()) {
                 return false;
             }
-            for (auto it = imported_prefixes.begin(); it != imported_prefixes.end();) {
-                if (it->second == prefix) {
-                    imported_prefix_lengths.erase(it->first);
-                    it = imported_prefixes.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-            imported_prefixes[hash] = prefix;
-            imported_prefix_lengths[hash] = prefix_length;
+            imported_prefixes.swap(next_prefixes);
+            imported_prefix_lengths.swap(next_lengths);
             return true;
         }
 

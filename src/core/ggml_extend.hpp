@@ -2352,6 +2352,9 @@ protected:
                           src ? src->view_src : nullptr,
                           (src && src->view_src) ? src->view_src->buffer : nullptr,
                           dst ? dst->buffer : nullptr);
+                free_cache_ctx_and_buffer();
+                cache_ctx    = old_cache_ctx;
+                cache_buffer = old_cache_buffer;
                 return false;
             }
             const bool use_staging_copy = src->view_src != nullptr || !ggml_is_contiguous(src) || src->buffer == nullptr;

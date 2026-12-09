@@ -344,6 +344,11 @@ struct Runner : public DiffusionModelRunner {
         if (next < 0 || next > 32768) {
             return false;
         }
+        std::vector<int32_t> tokens(data.token_ids, data.token_ids + data.token_count);
+        std::vector<int32_t> positions(data.token_count);
+        for (size_t i = 0; i < data.token_count; ++i) {
+            positions[i] = data.positions ? data.positions[i] : int32_t(i);
+        }
         auto graph = [&]() {
             auto gf = new_graph_custom(16384);
             for (int layer = 0; layer < Model::layers; ++layer) {
@@ -363,11 +368,8 @@ struct Runner : public DiffusionModelRunner {
             return false;
         }
         prefix_lengths[slot] = data.token_count;
-        prefix_tokens[slot].assign(data.token_ids, data.token_ids + data.token_count);
-        prefix_positions[slot].resize(data.token_count);
-        for (size_t i = 0; i < data.token_count; ++i) {
-            prefix_positions[slot][i] = data.positions ? data.positions[i] : int32_t(i);
-        }
+        prefix_tokens[slot].swap(tokens);
+        prefix_positions[slot].swap(positions);
         next_positions[slot] = next;
         prefix_ready[slot] = true;
         return true;
@@ -415,6 +417,14 @@ struct Runner : public DiffusionModelRunner {
             latent.shape()[0] > 128 || latent.shape()[1] > 128 || latent.shape()[0] % 2 || latent.shape()[1] % 2) return false;
         const size_t added = latent.shape()[0] * latent.shape()[1] / 4 + 2;
         if (prefix_lengths[slot] + added > 32768) return false;
+        auto tokens      = prefix_tokens[slot];
+        auto positions   = prefix_positions[slot];
+        const auto start = tokens.size();
+        tokens.resize(start + added, -1);
+        tokens[start]     = 151652;
+        tokens[start + 1] = 151653;
+        positions.insert(positions.end(), added, next_positions[slot]);
+        std::vector<ggml_tensor*> keys(Model::layers), values(Model::layers);
         sd::Tensor<float> timestep({1}, {0.f});
         DiffusionParams input;
         input.x = &latent;
@@ -422,22 +432,19 @@ struct Runner : public DiffusionModelRunner {
         auto graph = [&]() { return build_graph(input, slot, true); };
         prefix_ready[slot] = false;
         if (!GGMLRunner::compute<float>(graph, threads, false, true, true, true).has_value()) return false;
-        prefix_ready[slot] = true;
-        auto& tokens = prefix_tokens[slot];
-        const auto start = tokens.size();
-        tokens.resize(start + added, -1);
-        tokens[start] = 151652;
-        tokens[start + 1] = 151653;
-        prefix_positions[slot].insert(prefix_positions[slot].end(), added, next_positions[slot]++);
-        prefix_lengths[slot] += added;
-        exported_keys.resize(Model::layers);
-        exported_values.resize(Model::layers);
         for (int layer = 0; layer < Model::layers; ++layer) {
-            exported_keys[layer] = get_cache_tensor_by_name(cache_name(slot, layer) + ".k");
-            exported_values[layer] = get_cache_tensor_by_name(cache_name(slot, layer) + ".v");
+            keys[layer]   = get_cache_tensor_by_name(cache_name(slot, layer) + ".k");
+            values[layer] = get_cache_tensor_by_name(cache_name(slot, layer) + ".v");
         }
-        output = {tokens.data(), tokens.size(), exported_keys.data(), exported_values.data(),
-                  exported_keys.size(), prefix_positions[slot].data()};
+        prefix_tokens[slot].swap(tokens);
+        prefix_positions[slot].swap(positions);
+        exported_keys.swap(keys);
+        exported_values.swap(values);
+        ++next_positions[slot];
+        prefix_lengths[slot] += added;
+        prefix_ready[slot] = true;
+        output             = {prefix_tokens[slot].data(), prefix_tokens[slot].size(), exported_keys.data(), exported_values.data(),
+                              exported_keys.size(), prefix_positions[slot].data()};
         return true;
     }
 
