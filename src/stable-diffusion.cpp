@@ -3969,6 +3969,15 @@ void sd_set_sensenova_u1_observers(sd_ctx_t* sd_ctx,
     sd.u1_denoise_observer_data = data;
 }
 
+bool sd_inspect_sensenova_u1_graphs(sd_ctx_t* sd_ctx, int slot, const sd_kv_prefix_t* prefix,
+                                    int width, int height, sd_sensenova_u1_graph_cb_t callback, void* data) {
+    if (!sd_ctx || !sd_ctx->sd) {
+        return false;
+    }
+    auto* runner = dynamic_cast<SenseNovaU1::SenseNovaU1Runner*>(sd_ctx->sd->diffusion_model.get());
+    return runner && runner->inspect_graphs(slot, prefix, width, height, callback, data);
+}
+
 bool sd_set_kv_prefix(sd_ctx_t* sd_ctx, bool unconditional, const sd_kv_prefix_t* prefix) {
     return sd_set_kv_prefix_slot(sd_ctx, unconditional ? 1 : 0, prefix);
 }

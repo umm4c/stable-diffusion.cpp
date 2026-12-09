@@ -802,10 +802,19 @@ namespace SenseNovaU1 {
             }
             auto get_graph = [&]() {
                 auto graph = new_graph_custom(SENSENOVA_U1_GRAPH_SIZE);
+                auto input = [&](ggml_tensor* source) {
+                    auto* tensor = to_backend(source);
+                    if (graph_inspector && tensor == source) {
+                        // Graph construction can name a leaf. Leave the exported host tensor untouched.
+                        tensor = ggml_dup_tensor(compute_ctx, source);
+                        ggml_set_name(tensor, source->name);
+                    }
+                    return tensor;
+                };
                 for (size_t i = 0; i < layers; ++i) {
                     const auto name = prefix + "." + std::to_string(i);
-                    auto k = ggml_cast(compute_ctx, to_backend(keys[i]), config.generation_compute_type);
-                    auto v = ggml_cast(compute_ctx, to_backend(values[i]), config.generation_compute_type);
+                    auto k = ggml_cast(compute_ctx, input(keys[i]), config.generation_compute_type);
+                    auto v = ggml_cast(compute_ctx, input(values[i]), config.generation_compute_type);
                     ggml_set_output(k);
                     ggml_set_output(v);
                     cache(name + ".k", k);
@@ -815,6 +824,9 @@ namespace SenseNovaU1 {
                 }
                 return graph;
             };
+            if (graph_inspector) {
+                return inspect_graph(get_graph, false);
+            }
             if (!GGMLRunner::compute<float>(get_graph, n_threads, false, true, true, true).has_value()) {
                 return false;
             }
@@ -864,6 +876,10 @@ namespace SenseNovaU1 {
                 ggml_build_forward_expand(graph, hidden);
                 return graph;
             };
+            if (graph_inspector) {
+                inspection_ok = inspect_graph(get_graph, false);
+                return {};
+            }
             return restore_trailing_singleton_dims(
                 GGMLRunner::compute<float>(get_graph, n_threads, false, false, false),
                 3);
@@ -968,7 +984,8 @@ namespace SenseNovaU1 {
         ggml_cgraph* build_graph(const sd::Tensor<float>& x_tensor,
                                  const sd::Tensor<float>& timestep_tensor,
                                  const std::string& prefix_cache,
-                                 int64_t prefix_length) {
+                                 int64_t prefix_length,
+                                 const sd_kv_prefix_t* inspect_prefix = nullptr) {
             ggml_cgraph* graph = new_graph_custom(SENSENOVA_U1_GRAPH_SIZE);
             ggml_tensor* x     = make_input(x_tensor);
             ggml_tensor* t     = make_input(timestep_tensor);
@@ -1025,6 +1042,24 @@ namespace SenseNovaU1 {
             auto position_h = make_position_tensor(position_h_vec, "snu15.image.position_h");
             auto position_w = make_position_tensor(position_w_vec, "snu15.image.position_w");
 
+            if (inspect_prefix) {
+                std::map<std::string, ggml_tensor*> descriptors;
+                for (size_t i = 0; i < inspect_prefix->layer_count; ++i) {
+                    const auto layer = prefix_cache + "." + std::to_string(i);
+                    for (const auto& [suffix, source] : {std::make_pair(".k", inspect_prefix->keys[i]),
+                                                        std::make_pair(".v", inspect_prefix->values[i])}) {
+                        auto* tensor = ggml_new_tensor(compute_ctx, config.generation_compute_type, GGML_MAX_DIMS, source->ne);
+                        const auto name = layer + suffix;
+                        ggml_set_name(tensor, name.c_str());
+                        descriptors.emplace(name, tensor);
+                    }
+                }
+                runner_ctx.get_cache_tensor = [descriptors = std::move(descriptors)](const std::string& name) {
+                    const auto it = descriptors.find(name);
+                    return it == descriptors.end() ? nullptr : it->second;
+                };
+            }
+
             hidden            = model.text_model()->forward(&runner_ctx,
                                                             hidden,
                                                             position_t,
@@ -1062,6 +1097,51 @@ namespace SenseNovaU1 {
             return graph;
         }
 
+        bool inspect_graphs(int slot, const sd_kv_prefix_t* prefix, int width, int height,
+                            sd_sensenova_u1_graph_cb_t callback, void* data) {
+            if (!external_prefix || !callback || graph_inspector || width <= 0 || height <= 0 ||
+                width % config.image_token_stride() || height % config.image_token_stride()) {
+                return false;
+            }
+            graph_inspector = callback;
+            graph_inspector_data = data;
+            struct Reset {
+                SenseNovaU1Runner& runner;
+                ~Reset() { runner.graph_inspector = nullptr; }
+            } reset{*this};
+            const auto image = sd::zeros<float>({width, height, config.in_channels, 1});
+            if (!prefix) {
+                inspection_ok = false;
+                encode_understanding_image(0, image);
+                return inspection_ok;
+            }
+            if (!set_kv_prefix_slot(0, slot, *prefix)) {
+                return false;
+            }
+            const auto length = prefix->positions ? static_cast<int64_t>(prefix->positions[prefix->token_count - 1]) + 1
+                                                  : static_cast<int64_t>(prefix->token_count);
+            const auto timestep = sd::zeros<float>({1});
+            return inspect_graph([&] { return build_graph(image, timestep, prefix_name(slot), length, prefix); }, true);
+        }
+
+    private:
+        sd_sensenova_u1_graph_cb_t graph_inspector = nullptr;
+        void* graph_inspector_data = nullptr;
+        bool inspection_ok = false;
+
+        bool inspect_graph(get_graph_cb_t build, bool denoise) {
+            struct Reset {
+                SenseNovaU1Runner& runner;
+                ~Reset() {
+                    runner.cache_tensor_map.clear();
+                    runner.free_compute_ctx();
+                }
+            } reset{*this};
+            ggml_cgraph* graph = nullptr;
+            return prepare_compute_graph(std::move(build), &graph) && graph_inspector(denoise, graph, graph_inspector_data);
+        }
+
+    public:
         sd::Tensor<float> compute(int n_threads,
                                   const sd::Tensor<float>& x,
                                   const sd::Tensor<float>& timestep,
