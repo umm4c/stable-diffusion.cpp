@@ -239,6 +239,8 @@ public:
         bool active = false;
     };
     ExternalKVCondition external_kv_conditions[3];
+    sd_sensenova_u1_denoise_cb_t u1_denoise_observer = nullptr;
+    void* u1_denoise_observer_data = nullptr;
     std::shared_ptr<FrozenCLIPVisionEmbedder> clip_vision;  // for svd or wan2.1 i2v
     std::shared_ptr<DiffusionModelRunner> diffusion_model;
     std::shared_ptr<DiffusionModelRunner> high_noise_diffusion_model;
@@ -2517,7 +2519,7 @@ public:
                                 int64_t* last_progress_us) {
         if (sd::preview::sample_step_is_complete(step, total_steps, terminal_sigma_is_zero)) {
             int64_t now        = ggml_time_us();
-            int showstep       = std::abs(step);
+            int showstep       = static_cast<int>(sd::preview::logical_sample_step(step));
             float step_seconds = last_progress_us != nullptr && *last_progress_us > 0
                                      ? (now - *last_progress_us) / 1000000.f
                                      : 0.f;
@@ -2859,7 +2861,25 @@ public:
                     extension->before_diffusion(diffusion_params, step);
                 }
 
-                auto output_opt = work_diffusion_model->compute(n_threads, diffusion_params);
+                auto output_opt = [&]() {
+                    if (!sd_version_is_sensenova_u1(version) || !u1_denoise_observer) {
+                        return work_diffusion_model->compute(n_threads, diffusion_params);
+                    }
+                    const auto* extra = diffusion_extra_as<SenseNovaU1DiffusionExtra>(diffusion_params);
+                    const auto& shape = diffusion_params.x->shape();
+                    const sd_sensenova_u1_denoise_info_t info{
+                        shape[0], shape[1], extra && extra->input_ids ? extra->input_ids->numel() : -1,
+                        static_cast<int>(steps), static_cast<int>(sd::preview::logical_sample_step(step)),
+                        1 + !uncond.empty() + !img_uncond.empty(),
+                        extra ? std::max(0, extra->kv_prefix_slot) : -1};
+                    struct ObserverExit {
+                        sd_sensenova_u1_denoise_cb_t callback;
+                        void* data;
+                        ~ObserverExit() { callback(nullptr, data); }
+                    } exit{u1_denoise_observer, u1_denoise_observer_data};
+                    u1_denoise_observer(&info, u1_denoise_observer_data);
+                    return work_diffusion_model->compute(n_threads, diffusion_params);
+                }();
                 if (output_opt.empty()) {
                     LOG_ERROR("diffusion model compute failed");
                     return sd::Tensor<float>();
@@ -3933,6 +3953,23 @@ void sd_vid_gen_params_init(sd_vid_gen_params_t* sd_vid_gen_params) {
 struct sd_ctx_t {
     StableDiffusionGGML* sd = nullptr;
 };
+
+void sd_set_sensenova_u1_observers(sd_ctx_t* sd_ctx,
+                                   sd_sensenova_u1_denoise_cb_t denoise,
+                                   sd_sensenova_u1_upload_cb_t upload,
+                                   void* data) {
+    if (!sd_ctx || !sd_ctx->sd || !sd_version_is_sensenova_u1(sd_ctx->sd->version)) {
+        return;
+    }
+    auto& sd = *sd_ctx->sd;
+    auto* runner = dynamic_cast<SenseNovaU1::SenseNovaU1Runner*>(sd.diffusion_model.get());
+    if (!runner) {
+        return;
+    }
+    runner->set_prefix_upload_observer(upload, data);
+    sd.u1_denoise_observer = denoise;
+    sd.u1_denoise_observer_data = data;
+}
 
 bool sd_set_kv_prefix(sd_ctx_t* sd_ctx, bool unconditional, const sd_kv_prefix_t* prefix) {
     return sd_set_kv_prefix_slot(sd_ctx, unconditional ? 1 : 0, prefix);

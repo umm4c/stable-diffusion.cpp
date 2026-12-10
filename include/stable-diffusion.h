@@ -512,6 +512,25 @@ SD_API bool sd_set_kv_prefix(sd_ctx_t* sd_ctx, bool unconditional, const sd_kv_p
 // Slots: 0 conditional, 1 without text, 2 without image. Empty prefixes are model-dependent.
 SD_API bool sd_set_kv_prefix_slot(sd_ctx_t* sd_ctx, int slot, const sd_kv_prefix_t* prefix);
 
+typedef struct {
+    int64_t width;
+    int64_t height;
+    int64_t prefix_tokens;
+    int steps;
+    int step_idx;  // One-based, matching the progress callback.
+    int guidance_count;
+    int conditioning_slot;
+} sd_sensenova_u1_denoise_info_t;
+
+// Callbacks run synchronously on the context's caller thread. The denoise callback
+// receives the branch metadata on entry and NULL on exit.
+typedef void (*sd_sensenova_u1_denoise_cb_t)(const sd_sensenova_u1_denoise_info_t* info, void* data);
+typedef void (*sd_sensenova_u1_upload_cb_t)(bool begin, void* data);
+SD_API void sd_set_sensenova_u1_observers(sd_ctx_t* sd_ctx,
+                                         sd_sensenova_u1_denoise_cb_t denoise,
+                                         sd_sensenova_u1_upload_cb_t upload,
+                                         void* data);
+
 // Append a preprocessed RGB image to an imported prefix through the model's VAE expert.
 // The returned prefix is borrowed until the next context operation. Copy it before
 // decoding or importing another prefix. Unsupported models return false.

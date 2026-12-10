@@ -1848,6 +1848,7 @@ protected:
 
     std::map<ggml_tensor*, const void*> backend_tensor_data_map;
     std::map<std::string, ggml_tensor*> cache_tensor_map;  // name -> tensor
+    std::function<void(bool)> input_upload_observer;
     std::vector<std::pair<ggml_tensor*, std::string>> debug_tensors;
     const std::string final_result_name = "ggml_runner_final_result_tensor";
 
@@ -2431,6 +2432,7 @@ protected:
             graph_tensor_set.insert(ggml_graph_node(gf, i));
         }
 
+        ggml_tensor* uploaded = nullptr;
         for (auto& kv : backend_tensor_data_map) {
             auto tensor = kv.first;
             auto data   = kv.second;
@@ -2465,7 +2467,25 @@ protected:
                 continue;
             }
 
+            if (input_upload_observer && !ggml_backend_buffer_is_host(buf)) {
+                if (uploaded == nullptr) {
+                    input_upload_observer(true);
+                }
+                uploaded = tensor;
+            }
             ggml_backend_tensor_set(tensor, data, 0, ggml_nbytes(tensor));
+        }
+        if (uploaded != nullptr) {
+            ggml_backend_synchronize(runtime_backend);
+            const auto dev = ggml_backend_get_device(runtime_backend);
+            const auto reg = ggml_backend_dev_backend_reg(dev);
+            const char* name = reg ? ggml_backend_reg_name(reg) : "";
+            if (strcmp(name, "RPC") == 0 || strncmp(name, "RPC[", 4) == 0) {
+                // A response-bearing read fences the ordered worker upload stream.
+                uint8_t fence;
+                ggml_backend_tensor_get(uploaded, &fence, 0, sizeof(fence));
+            }
+            input_upload_observer(false);
         }
 
         if (clear_after_copy) {

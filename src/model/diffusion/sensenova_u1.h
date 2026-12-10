@@ -741,6 +741,12 @@ namespace SenseNovaU1 {
 
         bool supports_kv_prefix() const override { return true; }
 
+        void set_prefix_upload_observer(sd_sensenova_u1_upload_cb_t callback, void* data) {
+            input_upload_observer = callback ? std::function<void(bool)>([callback, data](bool begin) {
+                callback(begin, data);
+            }) : nullptr;
+        }
+
         bool set_kv_prefix(int n_threads, bool unconditional, const sd_kv_prefix_t& data) override {
             return set_kv_prefix_slot(n_threads, unconditional ? 1 : 0, data);
         }
