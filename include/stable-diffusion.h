@@ -531,6 +531,15 @@ SD_API void sd_set_sensenova_u1_observers(sd_ctx_t* sd_ctx,
                                          sd_sensenova_u1_upload_cb_t upload,
                                          void* data);
 
+// Inspect the graphs built by the external-prefix runner without submitting them.
+// The graph is borrowed for the duration of the callback. A null prefix
+// describes vision. A prefix describes its install graph and, when width and
+// height are positive, one denoise branch. Return true to continue inspection.
+struct ggml_cgraph;
+typedef bool (*sd_sensenova_u1_graph_cb_t)(bool denoise, struct ggml_cgraph* graph, void* data);
+SD_API bool sd_inspect_sensenova_u1_graphs(sd_ctx_t* sd_ctx, int slot, const sd_kv_prefix_t* prefix,
+                                          int width, int height, sd_sensenova_u1_graph_cb_t callback, void* data);
+
 // Append a preprocessed RGB image to an imported prefix through the model's VAE expert.
 // The returned prefix is borrowed until the next context operation. Copy it before
 // decoding or importing another prefix. Unsupported models return false.
